@@ -1,0 +1,180 @@
+name: eda-order-fulfillment
+
+services:
+
+  kafka:
+    image: apache/kafka:3.7.1
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_NODE_ID: 0
+      KAFKA_PROCESS_ROLES: 'controller,broker'
+      KAFKA_CONTROLLER_QUORUM_VOTERS: '0@kafka:9093'
+      
+      # 1. Added a separate INTERNAL listener for Kafka-UI
+      KAFKA_LISTENERS: 'INTERNAL://:29092,EXTERNAL://:9092,CONTROLLER://:9093'
+      
+      # 2. Configured separate routes for internal and external traffic
+      KAFKA_ADVERTISED_LISTENERS: 'INTERNAL://kafka:29092,EXTERNAL://localhost:9092'
+      
+      # 3. Mapped the new INTERNAL protocol to PLAINTEXT
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: 'CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT'
+      
+      KAFKA_CONTROLLER_LISTENER_NAMES: 'CONTROLLER'
+      KAFKA_INTER_BROKER_LISTENER_NAME: 'INTERNAL'
+      CLUSTER_ID: '4L62ydgWTI6SGZyd6959nw' 
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+    healthcheck:
+      # Use the absolute path to the binary inside the Apache image
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:29092 --list"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # kafka-init:
+  #   image: apache/kafka:3.7.1
+  #   depends_on:
+  #     kafka:
+  #       condition: service_healthy
+  #   entrypoint: ["/bin/sh", "-c"]
+  #   command: >
+  #     "
+  #     /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic order.events --partitions 1 --replication-factor 1 &&
+  #     /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic payment.events --partitions 1 --replication-factor 1
+  #     "
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      # 4. Pointed Kafka-UI to the internal service network port
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+    depends_on:
+      kafka:
+        condition: service_healthy # Forces UI to wait until Kafka is fully booted
+
+  order-db:
+    image: postgres:16-alpine
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: orderdb
+      POSTGRES_USER: orderuser
+      POSTGRES_PASSWORD: orderpass
+    volumes:
+      - order-db-data:/var/lib/postgresql/data
+
+  payment-db:
+    image: postgres:16-alpine
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_DB: paymentdb
+      POSTGRES_USER: paymentuser
+      POSTGRES_PASSWORD: paymentpass
+    volumes:
+      - payment-db-data:/var/lib/postgresql/data
+
+  inventory-db:
+    image: postgres:16-alpine
+    ports:
+      - "5434:5432"
+    environment:
+      POSTGRES_DB: inventorydb
+      POSTGRES_USER: inventoryuser
+      POSTGRES_PASSWORD: inventorypass
+    volumes:
+      - inventory-db-data:/var/lib/postgresql/data
+
+  shipping-db:
+    image: postgres:16-alpine
+    ports:
+      - "5435:5432"
+    environment:
+      POSTGRES_DB: shippingdb
+      POSTGRES_USER: shippinguser
+      POSTGRES_PASSWORD: shippingpass
+    volumes:
+      - shipping-db-data:/var/lib/postgresql/data
+
+  order-service:
+    build: ../services/order-service
+    ports:
+      - "8081:8081"
+    environment:
+      DB_HOST: order-db
+      DB_PORT: 5432
+      DB_NAME: orderdb
+      DB_USER: orderuser
+      DB_PASSWORD: orderpass
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    depends_on:
+      kafka:
+        condition: service_healthy
+      order-db:
+        condition: service_started
+      # kafka-init:
+      #   condition: service_completed_successfully # Forces UI to wait until Kafka is fully booted
+
+  payment-service:
+    build: ../services/payment-service
+    ports:
+      - "8082:8082"
+    environment:
+      DB_HOST: payment-db
+      DB_PORT: 5432
+      DB_NAME: paymentdb
+      DB_USER: paymentuser
+      DB_PASSWORD: paymentpass
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    depends_on:
+      kafka:
+        condition: service_healthy
+      payment-db:
+        condition: service_started
+      # kafka-init:
+      #   condition: service_completed_successfully # Forces UI to wait until Kafka is fully booted
+
+  inventory-service:
+    build: ../services/inventory-service
+    ports:
+      - "8083:8083"
+    environment:
+      DB_HOST: inventory-db
+      DB_PORT: 5432
+      DB_NAME: inventorydb
+      DB_USER: inventoryuser
+      DB_PASSWORD: inventorypass
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    depends_on:
+      kafka:
+        condition: service_healthy
+      inventory-db:
+        condition: service_started
+
+  shipping-service:
+    build: ../services/shipping-service
+    ports:
+      - "8084:8084"
+    environment:
+      DB_HOST: shipping-db
+      DB_PORT: 5432
+      DB_NAME: shippingdb
+      DB_USER: shippinguser
+      DB_PASSWORD: shippingpass
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    depends_on:
+      kafka:
+        condition: service_healthy
+      shipping-db:
+        condition: service_started
+
+volumes:
+  order-db-data:
+  payment-db-data:
+  inventory-db-data:
+  shipping-db-data:
